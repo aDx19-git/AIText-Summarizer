@@ -32,6 +32,10 @@ class TestSchemasAndPipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             SummarizeRequest(text="Short text", length=SummaryLength.MEDIUM)
 
+    def test_schema_validation_empty(self):
+        with self.assertRaises(ValueError):
+            SummarizeRequest(text="    ", length=SummaryLength.MEDIUM)
+
     def test_pipeline_stats_computation(self):
         original = "One two three four five six seven eight nine ten " * 10  # 100 words
         summary = "One two three four five six seven eight nine ten"      # 10 words
@@ -59,21 +63,24 @@ class TestSchemasAndPipeline(unittest.TestCase):
         self.assertEqual(custom_settings.HUGGINGFACE_API_KEY, "hf_mock_free_token_123")
         self.assertEqual(custom_settings.HUGGINGFACE_MODEL, "facebook/bart-large-cnn")
 
-    def test_english_summarization_pipeline(self):
+    def test_english_summarization_modes(self):
         en_text = (
             "Artificial intelligence is transforming software engineering across modern tech companies. "
             "Automated tools help engineers summarize documentation, identify bugs, and improve codebase quality. "
-            "This streamlines development cycles and reduces manual overhead for development teams."
+            "These advancements streamline development cycles and reduce manual overhead for engineering teams. "
+            "Furthermore, real-time analytics provide deeper visibility into software architecture and performance metrics. "
+            "As open-source models continue to evolve, high-quality text intelligence becomes accessible to all developers globally."
         )
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            response = loop.run_until_complete(process_summarization(en_text, SummaryLength.SHORT, SupportedLanguage.EN))
-            self.assertEqual(response.detected_language, "en")
-            self.assertIsInstance(response.summary, str)
-            self.assertGreater(len(response.summary), 15)
-            self.assertGreater(len(response.key_points), 0)
-            self.assertGreater(len(response.keywords), 0)
+            res_short = loop.run_until_complete(process_summarization(en_text, SummaryLength.SHORT, SupportedLanguage.EN))
+            res_detailed = loop.run_until_complete(process_summarization(en_text, SummaryLength.DETAILED, SupportedLanguage.EN))
+
+            self.assertEqual(res_short.detected_language, "en")
+            self.assertGreater(len(res_short.summary), 15)
+            self.assertLessEqual(count_words(res_short.summary), count_words(res_detailed.summary))
+            self.assertGreater(res_short.summary_stats.reduction_percentage, 0.0)
         finally:
             loop.close()
 
@@ -81,7 +88,8 @@ class TestSchemasAndPipeline(unittest.TestCase):
         uz_text = (
             "Sun'iy intellekt texnologiyalari O'zbekistonda raqamli iqtisodiyotni rivojlantirishda muhim o'rin tutmoqda. "
             "Zamonaviy dasturlar matnlarni tahlil qilish, asosiy g'oyalarni ajratib ko'rsatish va samaradorlikni oshirishga xizmat qiladi. "
-            "Bu esa talabalar va mutaxassislar uchun katta hajmdagi ma'lumotlarni tezda o'rganish imkoniyatini yaratadi."
+            "Bu esa talabalar va mutaxassislar uchun katta hajmdagi ma'lumotlarni tezda o'rganish imkoniyatini yaratadi. "
+            "Bunday tizimlar yordamida har qanday hujjatdan kerakli xulosalarni soniyalar ichida ajratib olish mumkin."
         )
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -92,6 +100,7 @@ class TestSchemasAndPipeline(unittest.TestCase):
             self.assertGreater(len(response.summary), 15)
             self.assertGreater(len(response.key_points), 0)
             self.assertGreater(len(response.keywords), 0)
+            self.assertGreater(response.summary_stats.reduction_percentage, 0.0)
         finally:
             loop.close()
 
@@ -99,7 +108,8 @@ class TestSchemasAndPipeline(unittest.TestCase):
         ru_text = (
             "Искусственный интеллект открывает новые горизонты в обработке естественного языка и анализе данных. "
             "Современные алгоритмы позволяют мгновенно суммаризировать длинные технические статьи и отчеты. "
-            "Это существенно экономит рабочее время аналитиков, исследователей и инженеров по всему миру."
+            "Это существенно экономит рабочее время аналитиков, исследователей и инженеров по всему миру. "
+            "Благодаря внедрению открытых языковых моделей автоматизация анализа текстов становится доступной каждому."
         )
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)

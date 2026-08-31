@@ -4,9 +4,23 @@
 
 import { t } from "./i18n.js";
 
-const API_BASE_URL = window.location.origin.includes(":8000") || window.location.origin.includes(":3000")
-  ? "" 
-  : "http://localhost:8000";
+/**
+ * Production-safe API base URL:
+ * - On production hosts (Render, Railway, Fly.io, custom domains), use same-origin relative paths ("").
+ * - When served directly from FastAPI (http://localhost:8000 or http://127.0.0.1:8000), use same-origin ("").
+ * - Only when running a separate local frontend dev server (e.g. port 3000, 5500) or file:// protocol, fallback to 127.0.0.1:8000.
+ */
+const isLocalStandaloneDev =
+  (typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") &&
+    window.location.port !== "8000" &&
+    window.location.port !== "");
+
+const isFileProtocol = typeof window !== "undefined" && window.location.protocol === "file:";
+
+const API_BASE_URL = (isLocalStandaloneDev || isFileProtocol)
+  ? "http://127.0.0.1:8000"
+  : "";
 
 const DEFAULT_TIMEOUT_MS = 45000;
 

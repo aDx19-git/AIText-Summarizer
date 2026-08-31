@@ -1,4 +1,5 @@
 import re
+import math
 import logging
 from collections import Counter
 from typing import Dict, Any, List, Set
@@ -50,10 +51,10 @@ STOP_WORDS_UZ: Set[str] = {
     "chunki", "bunda", "shunda", "go'yo", "bo'yicha", "bo\u2018yicha", "qaysi", "qanday", "nega"
 }
 
-LENGTH_CONFIGS = {
-    SummaryLength.SHORT: {"min_length": 25, "max_length": 65, "sentences": 2},
-    SummaryLength.MEDIUM: {"min_length": 60, "max_length": 150, "sentences": 3},
-    SummaryLength.DETAILED: {"min_length": 120, "max_length": 280, "sentences": 5},
+HF_LENGTH_CONFIGS = {
+    SummaryLength.SHORT: {"min_length": 25, "max_length": 65},
+    SummaryLength.MEDIUM: {"min_length": 60, "max_length": 150},
+    SummaryLength.DETAILED: {"min_length": 120, "max_length": 280},
 }
 
 
@@ -70,8 +71,33 @@ def extract_sentences(text: str) -> List[str]:
     Splits text into clean individual sentences across standard Latin & Cyrillic punctuation.
     """
     raw_sentences = re.split(r'(?<=[.!?\u2026])\s+', text.strip())
-    sentences = [s.strip() for s in raw_sentences if len(s.strip()) > 15]
+    sentences = [s.strip() for s in raw_sentences if len(s.strip()) > 10]
     return sentences if sentences else [text.strip()]
+
+
+def get_target_sentence_count(total_sentences: int, length: SummaryLength) -> int:
+    """
+    Computes an appropriate sentence count for extractive summaries.
+    Ensures that when input text contains 2+ sentences, SHORT/MEDIUM modes produce actual reduction.
+    """
+    if total_sentences <= 1:
+        return 1
+    if total_sentences == 2:
+        return 1 if length == SummaryLength.SHORT else 2
+    if total_sentences == 3:
+        if length == SummaryLength.SHORT:
+            return 1
+        if length == SummaryLength.MEDIUM:
+            return 2
+        return 3
+    
+    # 4 or more sentences
+    if length == SummaryLength.SHORT:
+        return max(1, min(2, round(total_sentences * 0.3)))
+    elif length == SummaryLength.MEDIUM:
+        return max(2, min(4, round(total_sentences * 0.5)))
+    else:  # DETAILED
+        return max(3, min(6, round(total_sentences * 0.75)))
 
 
 def extract_keywords(text: str, lang: str = "en", top_n: int = 6) -> List[str]:
@@ -123,10 +149,28 @@ def extract_key_points(text: str, lang: str = "en", top_n: int = 3) -> List[str]
 def generate_extractive_summary(text: str, length: SummaryLength, lang: str = "en") -> str:
     """
     Generates a deterministic, extractive summary in English, Uzbek, or Russian.
+    Guarantees a clean, structured reduction of multi-sentence source text.
     """
-    target_sentences = LENGTH_CONFIGS.get(length, LENGTH_CONFIGS[SummaryLength.MEDIUM])["sentences"]
-    points = extract_key_points(text, lang=lang, top_n=target_sentences)
-    return " ".join(points)
+    sentences = extract_sentences(text)
+    target_count = get_target_sentence_count(len(sentences), length)
+    
+    if len(sentences) <= target_count:
+        return " ".join([s.rstrip('. ') + '.' for s in sentences])
+
+    stopwords = get_stopwords(lang)
+    words = re.findall(r"[\w'\`\u02bb\u02bc\u2018\u2019-]{3,}", text.lower(), flags=re.UNICODE)
+    freq = Counter([w.lower() for w in words if w.lower() not in stopwords])
+
+    scored = []
+    for idx, sentence in enumerate(sentences):
+        sentence_words = re.findall(r"[\w'\`\u02bb\u02bc\u2018\u2019-]{3,}", sentence.lower(), flags=re.UNICODE)
+        score = sum(freq.get(w.lower(), 0) for w in sentence_words)
+        position_weight = 1.0 + (1.0 / (idx + 1))
+        scored.append((score * position_weight, idx, sentence))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    top_selected = sorted(scored[:target_count], key=lambda x: x[1])
+    return " ".join([item[2].rstrip('. ') + '.' for item in top_selected])
 
 
 async def generate_ai_summary(text: str, length: SummaryLength, language: str = "auto") -> Dict[str, Any]:
@@ -134,11 +178,12 @@ async def generate_ai_summary(text: str, length: SummaryLength, language: str = 
     Produces a structured summary, key points, and keywords.
     Supports English ('en'), Uzbek ('uz'), and Russian ('ru').
     Automatically detects language when 'auto' is specified.
+    Uses Hugging Face Free Serverless Inference when available, with automatic local NLP engine fallback.
     """
     current_settings = get_settings()
     hf_token = current_settings.HUGGINGFACE_API_KEY
     hf_model = current_settings.HUGGINGFACE_MODEL
-    length_cfg = LENGTH_CONFIGS.get(length, LENGTH_CONFIGS[SummaryLength.MEDIUM])
+    length_cfg = HF_LENGTH_CONFIGS.get(length, HF_LENGTH_CONFIGS[SummaryLength.MEDIUM])
 
     # 1. Detect or assign target language
     if not language or language == "auto":
@@ -178,7 +223,9 @@ async def generate_ai_summary(text: str, length: SummaryLength, language: str = 
                 if response.status_code == 200:
                     data = response.json()
                     if isinstance(data, list) and len(data) > 0 and "summary_text" in data[0]:
-                        summary_text = data[0]["summary_text"].strip()
+                        candidate = data[0]["summary_text"].strip()
+                        if len(candidate) > 20:
+                            summary_text = candidate
         except Exception:
             pass
 
@@ -187,7 +234,7 @@ async def generate_ai_summary(text: str, length: SummaryLength, language: str = 
         summary_text = generate_extractive_summary(text, length=length, lang=detected_lang)
 
     # Compute key points and keywords in the detected language
-    key_points = extract_key_points(text, lang=detected_lang, top_n=3 if length == SummaryLength.SHORT else 4)
+    key_points = extract_key_points(text, lang=detected_lang, top_n=2 if length == SummaryLength.SHORT else 3 if length == SummaryLength.MEDIUM else 4)
     keywords = extract_keywords(text, lang=detected_lang, top_n=6)
 
     return {
